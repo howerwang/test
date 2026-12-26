@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>部落放置團</title>
+<meta name="claude:search" content="部落放置團是一款原始部落題材的組隊放置遊戲原型。玩家帶四人小隊自動推關、安排技能順序打斷首領大招，也能採集、製作和在市集買賣。">
+<style>
+:root{--bg:#f3ecdd;--card:#fffaf0;--ink:#2e2418;--mute:#7c6c56;--line:#dccfb4;--acc:#b4531f;--hp:#4f8a3c;--en:#d29a1c;--foe:#a8332a}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1712;--card:#27211a;--ink:#f0e6d2;--mute:#a89a82;--line:#40372a;--acc:#e07a3f;--hp:#79b563;--en:#e8b73f;--foe:#e0655a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Noto Sans TC",sans-serif}
+main{max-width:620px;margin:0 auto;padding:12px 12px 80px}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:16px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.mute{color:var(--mute);font-size:13px}
+input,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}textarea{width:100%;height:70px;font-size:12px}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+.bar{height:7px;background:var(--line);border-radius:4px;overflow:hidden;margin:3px 0}
+.bar i{display:block;height:100%}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line)}
+nav button{flex:1;border:0;border-radius:0;padding:14px 0;background:none}
+nav button.on{background:var(--acc)}
+.party{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.hero{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px;text-align:center;font-size:12px}
+.hero.me{border-color:var(--acc);border-width:2px}.dead{opacity:.35}
+.big{font-size:30px}
+.warn{color:var(--foe);font-weight:700}
+#log{font-size:13px;height:130px;overflow:auto}
+</style>
+</head>
+<body>
+<main>
+<div class="row"><h1>🦴 部落放置團</h1><span class="mute" id="top"></span></div>
+<div class="mute" id="now"></div>
+<div id="view"></div>
+<div id="forms" hidden>
+<div class="card"><b>組隊</b><div class="row" style="justify-content:flex-start"><input id="code" maxlength="6" placeholder="房號" size="8" autocomplete="off">
+<button data-a="join">加入</button><button data-a="create">開新房間</button><button data-a="leave">離開房間</button></div></div>
+<div class="card"><b>存檔備份</b><div class="mute">匯出後把代碼存好。匯入會蓋掉這台裝置的進度。</div><textarea id="save" placeholder="存檔代碼"></textarea>
+<div class="row" style="justify-content:flex-start"><button data-a="export">匯出</button><button data-a="import">匯入</button></div></div>
+</div>
+</main>
+<nav id="nav"></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const ITEMS={wood:['🪵','木材',2],stone:['🪨','石塊',3],berry:['🫐','漿果',2],meat:['🍖','生肉',5],hide:['🟫','獸皮',8],food:['🍲','部落燉肉',20]};
+const CLASSES={
+ war:{n:'戰士',i:'🛡️',hp:260,atk:12,sk:['smash','kick','shout']},
+ hun:{n:'獵人',i:'🏹',hp:140,atk:18,sk:['double','net','rain']},
+ mag:{n:'火術師',i:'🔥',hp:120,atk:20,sk:['fire','burst','spark']},
+ sha:{n:'巫醫',i:'🌿',hp:150,atk:10,sk:['heal','totem','hex']}};
+const SK={
+ smash:{n:'重擊',c:2,d:'造成 220% 傷害',m:2.2},
+ kick:{n:'頭槌',c:2,d:'90% 傷害，可打斷',m:.9,int:1},
+ shout:{n:'戰吼',c:3,d:'全隊 3 回合減傷 40%',guard:3},
+ double:{n:'連射',c:2,d:'造成 240% 傷害',m:2.4},
+ net:{n:'投網',c:3,d:'100% 傷害，可打斷',m:1,int:1},
+ rain:{n:'箭雨',c:4,d:'造成 450% 傷害',m:4.5},
+ fire:{n:'火球',c:3,d:'造成 380% 傷害',m:3.8},
+ burst:{n:'爆焰',c:4,d:'造成 520% 傷害',m:5.2},
+ spark:{n:'火花',c:1,d:'造成 150% 傷害',m:1.5},
+ heal:{n:'草藥',c:2,d:'治療全隊（300% 攻擊力）',heal:3},
+ totem:{n:'圖騰',c:3,d:'復活一名隊友，沒人倒下則治療',rev:1,heal:2},
+ hex:{n:'噤聲咒',c:2,d:'80% 傷害，可打斷',m:.8,int:1}};
+const GATHER={wood:['🌲 伐木',3],stone:['⛏️ 採石',4],berry:['🧺 採果',2.5]};
+const CRAFT={
+ weapon:{n:'🪓 武器升級',d:'全隊攻擊 +25%',t:5,cost:l=>({wood:8+l*8,stone:5+l*6})},
+ armor:{n:'🥋 護甲升級',d:'全隊生命 +25%',t:5,cost:l=>({hide:3+l*3,wood:5+l*5})},
+ food:{n:'🍲 煮燉肉',d:'戰鬥中生命低於一半時自動吃掉，回復 35%',t:4,cost:()=>({meat:2,berry:3})}};
+const FOES=['🦎 尖刺蜥','🐗 鐵鬃豬','🦂 岩蠍','🐊 沼澤鱷'],BOSSES=['🦖 暴牙龍王','🦣 長毛巨象','🦅 裂空翼獸'];
+const KEY='tribe-idle-v1';
+const fresh=()=>({t:Date.now(),me:'war',inv:{wood:0,stone:0,berry:0,meat:0,hide:0,food:3},coin:50,xp:0,lv:1,gear:{weapon:0,armor:0},stage:1,best:0,push:true,act:{k:'fight'},
+ order:Object.fromEntries(Object.entries(CLASSES).map(([k,c])=>[k,[...c.sk]])),gx:{wood:0,stone:0,berry:0,weapon:0,armor:0,food:0},price:{}});
+let S,B,tab='fight',prog=0,logs=[],notice='';
+const $=id=>document.getElementById(id);
+// 加入別人房間時，關卡跟著房主走；自己的關卡另外保留
+let mine=null;
+const data=()=>Object.assign({},S,mine||{});
+const save=()=>{S.t=Date.now();try{localStorage.setItem(KEY,JSON.stringify(data()))}catch(e){}};
+const say=m=>{logs.unshift(m);logs.length=Math.min(logs.length,30)};
+const skillLv=k=>1+Math.floor(Math.sqrt(S.gx[k]/10));
+const dur=k=>(GATHER[k]?GATHER[k][1]:CRAFT[k].t)/(1+.05*(skillLv(k)-1));
+const atkOf=c=>CLASSES[c].atk*(1+.25*S.gear.weapon)*(1+.06*(S.lv-1));
+const hpOf=c=>Math.round(CLASSES[c].hp*(1+.25*S.gear.armor)*(1+.06*(S.lv-1)));
+
+const meInfo=()=>({id:myId,c:S.me,order:S.order[S.me],atk:atkOf(S.me),max:hpOf(S.me),food:S.inv.food,on:S.act.k==='fight'});
+function roster(){
+ const list=[meInfo(),...Object.values(members)].filter(m=>m.on).slice(0,4);
+ for(const c of Object.keys(CLASSES))if(list.length<4&&!list.some(m=>m.c===c))list.push({id:'ai-'+c,c,order:S.order[c],atk:atkOf(c),max:hpOf(c),food:0});
+ return list;
+}
+// 每回合依名單更新隊員，保留血量比例與能量
+function syncHeroes(){
+ B.heroes=roster().map(m=>{const o=B.heroes.find(h=>h.id===m.id&&h.c===m.c),r=o?o.hp/o.max:1;return{id:m.id,c:m.c,order:m.order,atk:m.atk,food:m.food,max:m.max,hp:m.max*r,en:o?o.en:0,idx:o?o.idx:0}});
+}
+function spawn(heroes,wave){
+ const boss=wave===3,s=S.stage,hp=Math.round(150*Math.pow(1.17,s-1)*(boss?4:1));
+ B={heroes,wave,guard:0,foe:{n:boss?BOSSES[(s-1)%3]:FOES[(s+wave)%4],boss,hp,max:hp,atk:14*Math.pow(1.13,s-1)*(boss?1.3:1),en:0,cast:0}};
+}
+const label=h=>CLASSES[h.c].i+(h.id===myId?'你':h.id.startsWith('ai-')?CLASSES[h.c].n:'隊友'+CLASSES[h.c].n);
+function round(){
+ const ev=[];
+ if(!B)spawn([],1);
+ syncHeroes();
+ const f=B.foe;
+ for(const h of B.heroes){
+  if(h.hp<=0||f.hp<=0)continue;
+  const name=CLASSES[h.c].i+CLASSES[h.c].n,a=h.atk,key=h.order[h.idx%3],k=SK[key];
+  if(h.hp<h.max/2&&h.food>0){h.food--;if(members[h.id])members[h.id].food--;h.hp=Math.min(h.max,h.hp+h.max*.35);ev.push(['eat',h.id]);say(name+' 吃了燉肉')}
+  if(h.en<k.c){h.en++;f.hp-=a;continue}
+  h.en-=k.c;h.idx++;
+  if(k.m)f.hp-=a*k.m;
+  if(k.guard)B.guard=k.guard;
+  let revived=false;
+  if(k.rev){const d=B.heroes.find(x=>x.hp<=0);if(d){d.hp=d.max*.4;revived=true}}
+  if(k.heal&&!revived)B.heroes.forEach(x=>{if(x.hp>0)x.hp=Math.min(x.max,x.hp+a*k.heal)});
+  if(k.int&&f.cast){f.cast=0;f.en=0;say('✋ '+name+' 用'+k.n+'打斷了大招！')}else say(name+' 使出'+k.n);
+ }
+ if(f.hp<=0){
+  ev.push(['kill',S.stage,f.boss?3:1,B.wave===3]);
+  if(B.wave<3){B.heroes.forEach(h=>{if(h.hp>0)h.hp=Math.min(h.max,h.hp+h.max*.1)});spawn(B.heroes,B.wave+1)}
+  else{say('🏆 通過第 '+S.stage+' 關');if(S.push)S.stage++;B=null}
+  return ev;
+ }
+ const alive=B.heroes.filter(h=>h.hp>0),dm=B.guard>0?.6:1;
+ if(f.cast){
+  if(--f.cast===0){alive.forEach(h=>h.hp-=f.atk*3*dm);f.en=0;say('💥 '+f.n+' 的大招擊中全隊！')}
+ }else{
+  const tank=alive.find(h=>h.c==='war');
+  const target=tank&&Math.random()<.75?tank:alive[Math.random()*alive.length|0];
+  target.hp-=f.atk*dm;
+  if(f.boss&&++f.en>=4){f.cast=2;say('⚠️ '+f.n+' 開始蓄力！')}
+ }
+ if(B.guard>0)B.guard--;
+ if(B.heroes.every(h=>h.hp<=0)){
+  say('😵 全隊倒下');
+  if(S.stage>1&&S.push){S.stage--;S.push=false;say('退回第 '+S.stage+' 關練功，已關閉自動推關')}
+  B=null;
+ }
+ return ev;
+}
+function reward(stage,times=1){
+ S.coin+=Math.round((3+stage)*times);S.inv.meat+=Math.round((1+stage*.15)*times);S.inv.hide+=Math.round((.6+stage*.1)*times);
+ S.xp+=Math.round((8+stage*3)*times);
+ while(S.xp>=S.lv*60){S.xp-=S.lv*60;S.lv++;say('⬆️ 部落升到 '+S.lv+' 級')}
+}
+// 每個人依戰鬥事件領自己的獎勵
+function apply(ev){
+ if(S.act.k!=='fight')return;
+ for(const e of ev){
+  if(e[0]==='eat'&&e[1]===myId&&S.inv.food>0)S.inv.food--;
+  if(e[0]==='kill'){reward(e[1],e[2]);if(e[3])S.best=Math.max(S.best,e[1])}
+ }
+}
+const has=cost=>Object.entries(cost).every(([k,n])=>S.inv[k]>=n);
+const costText=cost=>Object.entries(cost).map(([k,n])=>ITEMS[k][0]+' '+S.inv[k]+'/'+n).join('　');
+function finish(k){
+ if(GATHER[k]){S.inv[k]+=1+Math.floor(skillLv(k)/5);S.gx[k]++;return true}
+ const r=CRAFT[k],cost=r.cost(S.gear[k]||0);
+ if(!has(cost))return false;
+ for(const[i,n]of Object.entries(cost))S.inv[i]-=n;
+ if(k==='food')S.inv.food++;else{S.gear[k]++;S.act={k:'fight'};B=null;say(r.n+'完成，回到戰鬥')}
+ S.gx[k]+=k==='food'?1:5;return true;
+}
+function offline(){
+ const sec=Math.min((Date.now()-S.t)/1000,36000);
+ if(sec<60)return;
+ const before={...S.inv},coin=S.coin,k=S.act.k;
+ if(k==='fight'){if(S.best){const st=S.stage;S.stage=Math.min(S.stage,S.best);reward(S.stage,Math.floor(sec/30));S.stage=st}}
+ else{let n=Math.floor(sec/dur(k));while(n-->0&&S.act.k===k&&finish(k));}
+ const got=Object.keys(ITEMS).filter(i=>S.inv[i]>before[i]).map(i=>ITEMS[i][0]+'+'+(S.inv[i]-before[i]));
+ if(S.coin>coin)got.push('🐚+'+(S.coin-coin));
+ notice='離開了 '+Math.floor(sec/60)+' 分鐘，收穫：'+(got.join('　')||(k==='fight'?'先通過第 1 關才有離線收益':'無'));
+}
+/* ---- 連線：房主計算戰鬥，房主離開時由下一位接手 ---- */
+const PREFIX='tribe-idle-v1-',OPT=window.PEER_OPTS||{};
+let myId='me',room='',role='solo',peer=null,hostConn=null,members={},order=[],seen=0,pinged=0,timer=0,net='';
+const num=(v,d=0,max=1e12)=>Number.isFinite(v)?Math.max(0,Math.min(max,v)):d;
+const esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const okOrder=(c,o)=>Array.isArray(o)&&o.length===3&&CLASSES[c].sk.every(k=>o.includes(k));
+function cleanMember(m,id){
+ if(!m||!Object.hasOwn(CLASSES,m.c)||!okOrder(m.c,m.order))return null;
+ return{id,c:m.c,order:[...m.order],atk:num(m.atk,10,1e7),max:num(m.max,100,1e8)||1,food:num(m.food),on:!!m.on};
+}
+function drop(){clearTimeout(timer);const p=peer;peer=null;hostConn=null;members={};if(p)p.destroy()}
+function leave(){
+ drop();if(mine){Object.assign(S,mine);mine=null;B=null}
+ room='';role='solo';myId='me';order=[];net='';
+}
+function retry(ms){if(!room)return;drop();role='wait';net='重新連線中…';timer=setTimeout(join,ms)}
+// 先嘗試加入；房間沒有房主就自己當房主
+function join(){
+ if(!room)return;drop();role='wait';net='連線中…';
+ const p=peer=new Peer(OPT);
+ timer=setTimeout(()=>retry(1000),9000);
+ p.on('open',id=>{
+  if(p!==peer)return;myId=id;
+  const c=p.connect(PREFIX+room,{reliable:true});
+  c.on('open',()=>{if(p!==peer)return;clearTimeout(timer);hostConn=c;role='guest';net='';seen=Date.now();mine=mine||{stage:S.stage,push:S.push};c.send({t:'me',m:meInfo()})});
+  c.on('data',d=>{if(p===peer)fromHost(d)});
+  c.on('close',()=>{if(p===peer)takeover()});
+ });
+ p.on('error',e=>{if(p!==peer)return;if(e.type==='peer-unavailable')host();else retry(2000)});
+}
+function host(){
+ drop();const p=peer=new Peer(PREFIX+room,OPT);role='wait';
+ timer=setTimeout(()=>retry(1000),9000);
+ p.on('open',id=>{if(p!==peer)return;clearTimeout(timer);role='host';myId=id;net='';
+  // 接手時把自己原本的隊員身分換成新的 ID
+  if(B)B.heroes.forEach(h=>{if(h.id===order.me)h.id=id});say('👑 你現在是房主')});
+ p.on('connection',c=>{
+  if(p!==peer)return;
+  c.on('data',d=>{
+   if(p!==peer||!d||d.t!=='me')return;
+   if(!members[c.peer]&&Object.keys(members).length>=3){c.send({t:'full'});return}
+   const m=cleanMember(d.m,c.peer);if(m)members[c.peer]=Object.assign(m,{conn:c,seen:Date.now()});
+  });
+  c.on('close',()=>delete members[c.peer]);
+ });
+ p.on('error',()=>{if(p===peer)retry(500+Math.random()*1500)});
+ p.on('disconnected',()=>{if(p===peer&&!p.destroyed)p.reconnect()});
+}
+function takeover(){
+ // 依加入順序輪流接手，避免大家同時搶房主
+ const i=Math.max(0,order.indexOf(order.me));say('📡 房主離線，換人接手');retry(500+i*2000);
+}
+function broadcast(ev){
+ const ids=Object.keys(members);
+ const msg={t:'state',stage:S.stage,push:S.push,B,logs:logs.slice(0,12),ev,order:ids,n:ids.length+1};
+ for(const id of ids){const c=members[id].conn;if(c.open)c.send(msg)}
+}
+function cleanBattle(x){
+ if(!x||!x.foe||!Array.isArray(x.heroes))return null;
+ const f=x.foe;
+ return{wave:num(x.wave,1,3),guard:num(x.guard),foe:{n:[...FOES,...BOSSES].includes(f.n)?f.n:FOES[0],boss:!!f.boss,hp:+f.hp||0,max:num(f.max,1)||1,atk:num(f.atk),en:num(f.en),cast:num(f.cast)},
+  heroes:x.heroes.slice(0,4).map(h=>{const m=cleanMember(h,String(h.id));return m&&Object.assign(m,{hp:+h.hp||0,en:num(h.en),idx:num(h.idx)})}).filter(Boolean)};
+}
+function fromHost(d){
+ if(!d)return;
+ if(d.t==='full'){leave();notice='這個房間已經滿 4 人';return render()}
+ if(d.t!=='state')return;
+ seen=Date.now();
+ S.stage=Math.max(1,num(d.stage,1,9999));S.push=!!d.push;B=cleanBattle(d.B);
+ order=Array.isArray(d.order)?d.order.map(String):[];order.me=myId;order.n=num(d.n,1,4);
+ const own=logs.filter(l=>l.startsWith('⬆️')).slice(0,1);
+ logs=(Array.isArray(d.logs)?d.logs.slice(0,12).map(esc):[]).concat(own);
+ apply(Array.isArray(d.ev)?d.ev.filter(Array.isArray).map(e=>e[0]==='kill'?['kill',num(e[1],1,9999),num(e[2],1,3),!!e[3]]:e):[]);
+ save();
+}
+function netTick(now){
+ if(role==='guest'){
+  if(now-seen>7000)return takeover();
+  if(now-pinged>900&&hostConn&&hostConn.open){pinged=now;hostConn.send({t:'me',m:meInfo()})}
+ }
+ if(role==='host')for(const[id,m]of Object.entries(members))if(now-m.seen>12000){m.conn.close();delete members[id]}
+}
+function enter(code){
+ code=code.toUpperCase().replace(/[^A-Z0-9]/g,'');
+ if(!window.Peer){notice='連線元件載入失敗，請重新整理';return}
+ if(code.length<4){notice='房號要 4 到 6 個英文或數字';return}
+ leave();room=code;join();
+}
+const bar=(v,m,col)=>'<div class="bar"><i style="width:'+Math.max(0,Math.min(100,v/m*100))+'%;background:var(--'+col+')"></i></div>';
+const btn=(a,label,on,off)=>'<button data-a="'+a+'" class="'+(on?'on':'')+'"'+(off?' disabled':'')+'>'+label+'</button>';
+const price=(k,buy)=>Math.max(1,Math.round(ITEMS[k][2]*(S.price[k]||1)*(buy?1.3:.8)));
+
+const VIEWS={
+fight(){
+ const busy=S.act.k!=='fight';
+ let h=(room?'<div class="mute">房號 <b>'+room+'</b>　'+(role==='host'?'你是房主・'+(Object.keys(members).length+1)+' 人':role==='guest'?'已加入・'+(order.n||2)+' 人':net)+'</div>':'')+'<h2>第 '+S.stage+' 關　<span class="mute">最高通過 '+S.best+'</span></h2>';
+ if(busy)h+='<div class="card">小隊正在忙別的事。'+btn('act:fight','出發戰鬥')+'</div>';
+ else if(B){const f=B.foe;
+  h+='<div class="card" style="text-align:center"><div class="big">'+f.n.split(' ')[0]+'</div><b>'+f.n.split(' ')[1]+'</b>　<span class="mute">第 '+B.wave+'/3 波</span>'+bar(f.hp,f.max,'foe')+(f.cast?'<span class="warn">蓄力中！需要打斷技能</span>':f.boss?'<span class="mute">首領能量 '+f.en+'/4</span>':'&nbsp;')+'</div><div class="party">'+
+  B.heroes.map(x=>{const k=SK[x.order[x.idx%3]];return '<div class="hero'+(x.id===myId?' me':'')+(x.hp<=0?' dead':'')+'"><div class="big">'+CLASSES[x.c].i+'</div>'+label(x).slice(CLASSES[x.c].i.length)+bar(x.hp,x.max,'hp')+bar(x.en,k.c,'en')+k.n+'</div>'}).join('')+'</div>';
+ }
+ if(role==='guest'||role==='wait')return h+'<div class="mute">關卡由房主控制。</div><div class="card" id="log">'+logs.map(l=>'<div>'+l+'</div>').join('')+'</div>';
+ return h+'<p class="row">'+btn('push','自動推關：'+(S.push?'開':'關'),S.push)+btn('prev','◀ 上一關',0,S.stage<=1)+btn('next','下一關 ▶',0,S.stage>S.best)+'</p><div class="card" id="log">'+logs.map(l=>'<div>'+l+'</div>').join('')+'</div>';
+},
+team(){
+ return '<h2>選擇你的職業</h2><p>'+Object.entries(CLASSES).map(([k,c])=>btn('me:'+k,c.i+' '+c.n,S.me===k)).join(' ')+'</p><div class="mute">空位由電腦扮演。連線時，你的技能順序只影響自己的角色；房主的順序會套用到電腦隊友。普攻得 1 能量，能量足夠就照順序放技能。首領蓄力有 2 回合，要有「可打斷」技能剛好放出來。</div>'+
+ Object.entries(CLASSES).map(([k,c])=>'<div class="card"><b>'+c.i+' '+c.n+(k===S.me?'（你）':'')+'</b> <span class="mute">生命 '+hpOf(k)+'　攻擊 '+Math.round(atkOf(k))+'</span>'+S.order[k].map((s,i)=>'<div class="row"><span>'+(i+1)+'. '+SK[s].n+' <span class="mute">⚡'+SK[s].c+'　'+SK[s].d+'</span></span>'+btn('up:'+k+':'+i,'▲',0,!i)+'</div>').join('')+'</div>').join('');
+},
+gather(){
+ return '<h2>採集</h2><div class="mute">小隊一次只能做一件事：打怪、採集或製作。</div>'+Object.entries(GATHER).map(([k,g])=>'<div class="card"><div class="row"><span><b>'+g[0]+'</b> <span class="mute">Lv.'+skillLv(k)+'　'+dur(k).toFixed(1)+' 秒　持有 '+S.inv[k]+'</span></span>'+btn('act:'+k,S.act.k===k?'進行中':'開始',S.act.k===k)+'</div>'+(S.act.k===k?bar(prog,dur(k),'en'):'')+'</div>').join('');
+},
+craft(){
+ return '<h2>製作</h2>'+Object.entries(CRAFT).map(([k,r])=>{const cost=r.cost(S.gear[k]||0);return '<div class="card"><div class="row"><b>'+r.n+(k==='food'?'（持有 '+S.inv.food+'）':' +'+S.gear[k])+'</b>'+btn('act:'+k,S.act.k===k?'製作中':'製作',S.act.k===k,!has(cost))+'</div><div class="mute">'+r.d+'<br>'+costText(cost)+'</div>'+(S.act.k===k?bar(prog,dur(k),'en'):'')+'</div>'}).join('')+'<div class="mute">生肉和獸皮要打怪取得。</div>';
+},
+room(){
+ return '<h2>房間與存檔</h2><div class="card">'+(room?'房號 <b class="big">'+room+'</b><div class="mute">'+(net||(role==='host'?'你是房主，把房號傳給朋友':'已加入房間'))+'</div>':'目前單人遊玩。開新房間，或輸入朋友的房號。')+'</div>';
+},
+market(){
+ return '<h2>市集</h2><div class="mute">目前是模擬行情，價格會隨買賣變動。接上伺服器後可改成玩家之間交易。</div>'+Object.entries(ITEMS).map(([k,v])=>'<div class="card row"><span>'+v[0]+' '+v[1]+' <span class="mute">持有 '+S.inv[k]+'</span></span><span>'+btn('sell:'+k,'賣10　+'+price(k)*10,0,S.inv[k]<10)+' '+btn('buy:'+k,'買10　-'+price(k,1)*10,0,S.coin<price(k,1)*10)+'</span></div>').join('')+'<p>'+btn('reset','重新開始')+'</p>';
+}};
+const TABS={fight:'⚔️ 戰鬥',team:'👥 隊伍',gather:'🌲 採集',craft:'🔨 製作',market:'🐚 市集',room:'🤝 組隊'};
+let confirmReset=0;
+function render(){
+ $('top').textContent='部落 Lv.'+S.lv+'　🐚 '+S.coin;
+ const label=S.act.k==='fight'?'戰鬥中':GATHER[S.act.k]?GATHER[S.act.k][0]:CRAFT[S.act.k].n;
+ $('now').textContent=notice||('目前：'+label+'　經驗 '+S.xp+'/'+S.lv*60);
+ const old=$('log'),y=old?old.scrollTop:0;
+ $('view').innerHTML=VIEWS[tab]();$('forms').hidden=tab!=='room';
+ if($('log'))$('log').scrollTop=y;
+ $('nav').innerHTML=Object.entries(TABS).map(([k,v])=>btn('tab:'+k,v,tab===k)).join('');
+}
+function click(a){
+ const[cmd,x,i]=a.split(':');notice='';
+ if(cmd==='tab')tab=x;
+ if(cmd==='act'&&S.act.k!==x){S.act={k:x};prog=0;if(!room)B=null}
+ if(cmd==='me')S.me=x;
+ if(cmd==='up'){const o=S.order[x],n=+i;[o[n-1],o[n]]=[o[n],o[n-1]]}
+ if(cmd==='push')S.push=!S.push;
+ if(cmd==='join')enter($('code').value);
+ if(cmd==='create')enter(Math.random().toString(36).slice(2,7));
+ if(cmd==='leave')leave();
+ if(cmd==='export'){$('save').value=btoa(JSON.stringify(data()));$('save').select();navigator.clipboard?.writeText($('save').value).catch(()=>{});notice='已產生存檔代碼，請複製保存'}
+ if(cmd==='import'){try{const d=load(JSON.parse(atob($('save').value.trim())));leave();S=d;B=null;notice='匯入完成'}catch(e){notice='代碼不正確，沒有匯入'}}
+ if(cmd==='prev'){S.stage--;S.push=false;B=null}
+ if(cmd==='next'){S.stage++;B=null}
+ if(cmd==='sell'&&S.inv[x]>=10){S.coin+=price(x)*10;S.inv[x]-=10;S.price[x]=Math.max(.5,(S.price[x]||1)*.95)}
+ if(cmd==='buy'&&S.coin>=price(x,1)*10){S.coin-=price(x,1)*10;S.inv[x]+=10;S.price[x]=Math.min(2,(S.price[x]||1)*1.05)}
+ if(cmd==='reset'){if(Date.now()-confirmReset<4000){leave();S=fresh();B=null;logs=[];confirmReset=0}else{confirmReset=Date.now();notice='再按一次「重新開始」會清除進度'}}
+ save();render();
+}
+let last=Date.now(),acc=0;
+function skillTick(dt){
+ prog+=dt;const k=S.act.k;
+ while(S.act.k===k&&prog>=dur(k)){prog-=dur(k);if(!finish(k)){S.act={k:'fight'};if(!room)B=null;say('材料用完，回到戰鬥')}}
+ if(S.act.k!==k)prog=0;
+}
+function tick(){
+ const now=Date.now(),dt=(now-last)/1000;last=now;
+ if(dt>60){offline();acc=prog=0;if(room)retry(300)}
+ else{
+  netTick(now);
+  if(S.act.k!=='fight')skillTick(dt);
+  // 房主就算在採集，也要繼續幫隊友計算戰鬥
+  if(role==='host'||(role==='solo'&&S.act.k==='fight')){acc+=Math.min(dt,5);while(acc>=1.2){const ev=round();apply(ev);if(role==='host')broadcast(ev);acc-=1.2}}
+ }
+ save();render();
+}
+// 只接受格式正確的存檔
+function load(d){
+ const f=fresh();
+ if(!d||typeof d!=='object'||!d.inv||!d.gear)throw 0;
+ for(const k of['coin','xp','lv','stage','best'])f[k]=num(d[k],f[k]);
+ f.stage=Math.max(1,f.stage);f.lv=Math.max(1,f.lv);
+ for(const g of['inv','gear','gx','price'])for(const k of Object.keys(g==='price'?ITEMS:f[g]))if(Number.isFinite(d[g]?.[k]))f[g][k]=num(d[g][k]);
+ if(Object.hasOwn(CLASSES,d.me))f.me=d.me;
+ for(const c of Object.keys(CLASSES))if(okOrder(c,d.order?.[c]))f.order[c]=[...d.order[c]];
+ if(d.act&&(d.act.k==='fight'||Object.hasOwn(GATHER,d.act.k)||Object.hasOwn(CRAFT,d.act.k)))f.act={k:d.act.k};
+ f.push=d.push!==false;f.t=num(d.t,Date.now(),Date.now());
+ return f;
+}
+function boot(){
+ try{S=load(JSON.parse(localStorage.getItem(KEY)))}catch(e){S=fresh()}
+ offline();save();
+ // pointerdown: the view is redrawn often, so a click could lose its target
+ document.addEventListener('pointerdown',e=>{const b=e.target.closest('button[data-a]');if(b&&!b.disabled)click(b.dataset.a)});
+ document.addEventListener('keydown',e=>{const b=e.target.closest&&e.target.closest('button[data-a]');if(b&&(e.key==='Enter'||e.key===' ')){e.preventDefault();click(b.dataset.a)}});
+ render();setInterval(tick,250);
+}
+addEventListener('pagehide',()=>{save();drop()});
+addEventListener('pageshow',e=>{if(e.persisted&&room)join()});
+boot();
+</script>
+</body>
+</html>
